@@ -1,105 +1,120 @@
-import express, { Router, Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
-import { getDb, getUserByUsername, verifyPassword, hashPassword, saveDb } from '../db';
+import bcrypt from 'bcryptjs';
+import { Router } from 'express';
+import { AuthRequest, authenticateToken, generateToken } from '../auth';
+import { getDb, queryOne, runQuery } from '../db';
+import { logAudit } from '../utils/audit';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
 
-interface AuthRequest extends Request {
-  user?: any;
-}
-
-router.post('/login', async (req: AuthRequest, res: Response) => {
+// POST /api/auth/login
+router.post('/login', async (req, res) => {
   try {
     const { username, password } = req.body;
-
     if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password required' });
+      return res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور' });
     }
 
     const db = await getDb();
-    const user = getUserByUsername(db, username);
-
-    if (!user || !verifyPassword(password, user.password_hash)) {
-      return res.status(401).json({ error: 'Invalid credentials' });
-    }
-
-    if (!user.is_active) {
-      return res.status(403).json({ error: 'Account is inactive' });
-    }
-
-    const token = jwt.sign(
-      { id: user.id, username: user.username, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '7d' }
+    const user = queryOne(
+      db,
+      `SELECT u.*, b.name as branch_name 
+       FROM users u 
+       LEFT JOIN branches b ON u.branch_id = b.id 
+       WHERE LOWER(u.username) = LOWER(?)`,
+      [username.trim()]
     );
+
+    if (!user || user.is_active !== 1) {
+      return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة أو الحساب معطل' });
+    }
+
+    const isValid = await bcrypt.compare(password, user.password_hash);
+    if (!isValid) {
+      return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
+    }
+
+    const authUser = {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      branch_id: user.branch_id,
+      full_name: user.full_name,
+      branch_name: user.branch_name,
+    };
+
+    const token = generateToken(authUser);
+
+    logAudit(db, user.id, user.username, 'LOGIN', 'user', user.id, 'تسجيل دخول ناجح', req.ip);
+
+    res.cookie('auth_token', token, {
+      httpOnly: true,
+      secure: false,
+      sameSite: 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
 
     res.json({
       token,
-      user: {
-        id: user.id,
-        username: user.username,
-        full_name: user.full_name,
-        role: user.role,
-      },
+      user: authUser,
     });
-  } catch (error) {
-    console.error('Login error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+  } catch (err: any) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'حدث خطأ في الخادم أثناء تسجيل الدخول' });
   }
 });
 
-router.post('/register', async (req: AuthRequest, res: Response) => {
+// GET /api/auth/me
+router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
   try {
-    const { username, password, email, full_name } = req.body;
+    const db = await getDb();
+    const user = queryOne(
+      db,
+      `SELECT u.id, u.username, u.full_name, u.role, u.branch_id, u.phone, u.is_active, b.name as branch_name 
+       FROM users u 
+       LEFT JOIN branches b ON u.branch_id = b.id 
+       WHERE u.id = ?`,
+      [req.user!.id]
+    );
 
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password required' });
+    if (!user || user.is_active !== 1) {
+      return res.status(401).json({ error: 'المستخدم غير موجود أو غير نشط' });
+    }
+
+    res.json({ user });
+  } catch (err: any) {
+    res.status(500).json({ error: 'خطأ أثناء جلب بيانات المستخدم' });
+  }
+});
+
+// POST /api/auth/change-password
+router.post('/change-password', authenticateToken, async (req: AuthRequest, res) => {
+  try {
+    const { current_password, new_password } = req.body;
+    if (!current_password || !new_password || new_password.length < 6) {
+      return res.status(400).json({ error: 'يرجى تقديم كلمة المرور الحالية وكلمة مرور جديدة لا تقل عن 6 احرف' });
     }
 
     const db = await getDb();
-    const existingUser = getUserByUsername(db, username);
+    const user = queryOne(db, 'SELECT * FROM users WHERE id = ?', [req.user!.id]);
 
-    if (existingUser) {
-      return res.status(409).json({ error: 'Username already taken' });
+    if (!user) {
+      return res.status(404).json({ error: 'المستخدم غير موجود' });
     }
 
-    const hashedPassword = hashPassword(password);
-    db.run(
-      `INSERT INTO users (username, email, password_hash, full_name, role, is_active) 
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [username, email || null, hashedPassword, full_name || null, 'user', 1]
-    );
-    saveDb(db);
+    const isValid = await bcrypt.compare(current_password, user.password_hash);
+    if (!isValid) {
+      return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة' });
+    }
 
-    const token = jwt.sign({ username }, JWT_SECRET, { expiresIn: '7d' });
+    const newHash = await bcrypt.hash(new_password, 10);
+    runQuery(db, 'UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user!.id]);
 
-    res.status(201).json({
-      message: 'User registered successfully',
-      token,
-      user: { username, email, full_name },
-    });
-  } catch (error) {
-    console.error('Register error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    logAudit(db, req.user!.id, req.user!.username, 'CHANGE_PASSWORD', 'user', req.user!.id, 'تغيير كلمة المرور', req.ip);
+
+    res.json({ message: 'تم تغيير كلمة المرور بنجاح' });
+  } catch (err) {
+    res.status(500).json({ error: 'حدث خطأ أثناء تغيير كلمة المرور' });
   }
 });
-
-export function authenticateToken(req: AuthRequest, res: Response, next: Function) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-
-  if (!token) {
-    return res.status(401).json({ error: 'No token provided' });
-  }
-
-  jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
-    if (err) {
-      return res.status(403).json({ error: 'Invalid token' });
-    }
-    req.user = user;
-    next();
-  });
-}
 
 export default router;
