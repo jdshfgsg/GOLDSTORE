@@ -55,14 +55,28 @@ export async function seedInitialData(db: Database) {
     }
   }
 
-  // 3. Ensure Owner user exists
-  let owner = queryOne(db, "SELECT * FROM users WHERE role = 'OWNER'");
+  // 3. Ensure Owner user exists with correct credentials
+  const OWNER_ACCOUNT = {
+    username: 'fady',
+    password: 'Fady.aziz123',
+    fullName: 'Fady Aziz'
+  };
+  
+  let owner = queryOne(db, "SELECT * FROM users WHERE username = ?", [OWNER_ACCOUNT.username]);
   if (!owner) {
-    const hash = await bcrypt.hash('goldowner123', 10);
+    const hash = await bcrypt.hash(OWNER_ACCOUNT.password, 10);
     runQuery(db, `
       INSERT INTO users (username, password_hash, full_name, role, branch_id, is_active, created_at)
-      VALUES ('owner', ?, 'المالك - Owner GOLD', 'OWNER', NULL, 1, ?)
-    `, [hash, now]);
+      VALUES (?, ?, ?, 'OWNER', NULL, 1, ?)
+    `, [OWNER_ACCOUNT.username, hash, OWNER_ACCOUNT.fullName, now]);
+    console.log(`✓ Owner account created: ${OWNER_ACCOUNT.username}`);
+  } else {
+    // Update existing owner account to ensure password is correct
+    const hash = await bcrypt.hash(OWNER_ACCOUNT.password, 10);
+    runQuery(db, `
+      UPDATE users SET password_hash = ?, full_name = ? WHERE username = ?
+    `, [hash, OWNER_ACCOUNT.fullName, OWNER_ACCOUNT.username]);
+    console.log(`✓ Owner account updated: ${OWNER_ACCOUNT.username}`);
   }
 
   // 4. Ensure Employees exist
