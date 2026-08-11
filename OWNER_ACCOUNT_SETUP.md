@@ -4,6 +4,7 @@
 
 **Username:** fady  
 **Password:** Fady.aziz123  
+**Email:** karimmagdy1830@gmail.com  
 **Full Name:** Fady Aziz  
 **Role:** owner  
 **Status:** Active (is_active = 1)  
