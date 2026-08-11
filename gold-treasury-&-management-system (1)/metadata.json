@@ -1,6 +1,0 @@
-{
-  "name": "GOLD Treasury & Management System",
-  "description": "Complete financial, treasury, employee, branch, attendance, and management system for GOLD clothing store.",
-  "requestFramePermissions": ["geolocation", "camera"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
